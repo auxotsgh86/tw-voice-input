@@ -8,6 +8,7 @@
 
 ## 目錄
 
+0. [技術選型與辨識機制](#0-技術選型與辨識機制)
 1. [系統依賴安裝（Ubuntu 24.04）](#1-系統依賴安裝ubuntu-2404)
 2. [Python 虛擬環境建立與依賴安裝](#2-python-虛擬環境建立與依賴安裝)
 3. [下載 SenseVoice-Small INT8 模型](#3-下載-sensevoice-small-int8-模型)
@@ -20,6 +21,62 @@
 10. [如何新增或修改 agent](#10-如何新增或修改-agent)
 11. [自動化測試與手動驗收](#11-自動化測試與手動驗收)
 12. [常見問題排除](#12-常見問題排除)
+
+---
+
+## 0. 技術選型與辨識機制
+
+本專案的核心設計思路是：**「輕量高速的純 CPU 聲學辨識」＋「可精準控制且會邊用邊學的三段式文字後處理管線」**。
+
+### 技術選型理由
+
+| 層級 | 選型 | 選擇原因與設計取捨 |
+|---|---|---|
+| **語音辨識模型** | **SenseVoice-Small**（FunASR 生態，234M） | 針對中／英／日／韓／粵大量訓練，對台灣日常口語與中英夾雜表現穩定，較不易出現 Whisper 常見的靜音幻覺。屬於非自回歸 **CTC 架構**，純 CPU 推論速度遠快於自回歸模型；因 CTC 不支援熱詞加權，故將專有名詞修正收斂至可控的後處理管線。 |
+| **推論引擎** | **`sherpa-onnx` + INT8 量化模型** | 直接呼叫 ONNX Runtime C++ 核心，免裝龐大的 PyTorch；`model.int8.onnx`（約 228 MB）啟動快、常駐記憶體僅約 500–700 MB，適合 4 核心無 GPU 伺服器。開啟 `use_itn=True` 做數字正規化，語言預設 `zh`（可切換 `auto` 對照中英夾雜效果）。 |
+| **音訊前處理** | **`ffmpeg`** | 吸收 iOS Safari（`audio/mp4`）與 Android Chrome（`audio/webm;codecs=opus`）的錄音格式差異，統一轉為 SenseVoice 規定的 `16kHz / 單聲道 / 16-bit PCM WAV`。 |
+| **繁體與用語轉換** | **OpenCC `s2twp`** | 使用 PyPI `opencc` 套件將簡體輸出轉為台灣繁體與慣用語，且固定排在詞庫前執行，確保詞庫只需維護繁體也不會被二次改寫。 |
+| **拼音同音比對** | **`pypinyin`** | 針對台灣語音輸入常見「同音／近音且聲調不同」（如教／叫、麵／綿）的誤辨特性，預設忽略聲調並支援多音字（`heteronym=True`），只要加入正確詞即可自動修正。 |
+| **後端與前端** | **FastAPI（`--workers 1`）＋ 原生單頁 PWA** | 非同步處理上傳與子程序，單一 worker 確保記憶體內詞庫熱重載即時同步；前端無框架無建置工具，與 API 同源並預設關閉 CORS，透過 `tailscale serve` 提供私有網路 HTTPS。 |
+
+### 辨識流程與實作細節（五階段）
+
+```text
+手機 PWA 錄音 ──(HTTPS via tailscale serve)──▶ POST /api/transcribe
+  ├─ 1. 音訊驗證與轉檔（app/audio.py）
+  ├─ 2. 限流非阻塞推論（app/asr.py）
+  ├─ 3. 三段式後處理管線（app/postprocess/）：OpenCCStep → LexiconStep → PhoneticStep
+  ├─ 4. 確認編輯與差異學習（app/suggest.py + static/learn.js）
+  └─ 5. 安全寫入與原子熱重載（app/lexicon_store.py + app/pipeline_holder.py）
+```
+
+1. **階段 1 — 音訊安全驗證、串流落地與轉檔（`app/audio.py`）**
+   - 嚴格檢查副檔名與去除參數後的 MIME 白名單（容忍如 `audio/webm;codecs=opus`）。
+   - 上傳檔以 64 KB chunk **邊讀邊計數**寫入 `tempfile.TemporaryDirectory`（檔名由程式產生，絕不沿用使用者檔名），超過上限立刻中止回傳 `413 FILE_TOO_LARGE`。
+   - 以 `asyncio.create_subprocess_exec`（參數陣列、不經過 shell）呼叫 `ffmpeg` 轉成 `16kHz / 單聲道 / pcm_s16le WAV` 並套用逾時保護；讀入後檢查音訊長度（`< 0.3` 秒回 `EMPTY_AUDIO`）。無論成敗，`finally` 都會立即刪除整個暫存目錄。
+
+2. **階段 2 — 限流與非阻塞 CPU 推論（`app/asr.py`）**
+   - 模型在 FastAPI `lifespan` 啟動時載入一次；若載入失敗服務照樣啟動，但 `/health` 回報 `degraded`、`/api/transcribe` 回 `503 MODEL_NOT_READY`。
+   - 透過 `ASRRunner` 以 `asyncio.Semaphore` 控制同時推論數並用 `asyncio.to_thread` 丟至背景 thread pool，不阻塞 event loop。
+   - 定義 `ASREngine` Protocol 抽象介面，測試可注入假引擎驗證完整 API 而不需下載真實模型。
+
+3. **階段 3 — 三段式後處理管線（`app/postprocess/`）**
+   - **`OpenCCStep(s2twp)`**：先完成簡轉繁與台灣用語正規化，結果保留為 API 的 `traditional_text`。
+   - **`LexiconStep`**：合併載入 `lexicon/lexicon.yaml`（只讀）與 `lexicon/user_lexicon.yaml`（衝突以主詞庫為準）。將所有**保護詞、誤辨詞與英文正確詞**依長度由長到短編譯為**單一 regex 並單次掃描**——可避免連鎖替換（A→B→C）、讓長保護詞擋住短誤辨詞（如「叫我主管」擋住「叫我主」），並對英文詞套用不分大小寫與前後字詞邊界保護。
+   - **`PhoneticStep`**：啟動時對所有 **≥ 2 字的純中文正確詞**建立分長度拼音索引，單句處理時間遠低於 `10ms`。具三重防誤傷保護：
+     1. 保護詞（如「平面線、地面線、表面線」）與既有正確詞所在字元直接遮罩不替換。
+     2. 上游 `LexiconStep` 已修正或鎖定的區段透過 `locked_spans` 傳遞，不再覆蓋。
+     3. 同一滑動視窗命中多個不同正確詞（同音歧義）時**不替換**，寧可不改也不改錯。
+   - **容錯與未來擴充**：任一步驟拋出例外時，管線會記錄錯誤類別（不記文字內容）、跳過該步沿用前一步文字並寫入 `warnings`。未來插入本機小 LLM（`LLMRefineStep`）或千秋輸入法（`ChiaKeyStep`）時，只需新增 `PostProcessor` 實作並註冊至 `STEP_FACTORIES`，既有管線無需修改。
+
+4. **階段 4 — 確認編輯、差異學習與反向保護（`app/suggest.py` + `static/learn.js`）**
+   - 辨識完成一律先進確認畫面並高亮標示 `corrections`，點一下標示詞即可還原成原文。
+   - 送出或複製採「先複製到剪貼簿，再開啟目標網址」且不阻擋送出；背景呼叫 `POST /api/lexicon/suggest`，使用 `difflib.SequenceMatcher` 逐字比對（合併間隔 ≤ 2 字、單字延伸上下文至至少 2 字、過濾純增刪／超過 8 字改寫／僅標點空白大小寫差異）。
+   - 若使用者還原了誤改詞，反向產生「將含上下文原文加入保護詞」的建議；待處理建議存於 `localStorage`，從外部 App 切回頁面觸發 `visibilitychange` 時再顯示卡片。
+
+5. **階段 5 — 安全寫入與原子熱重載（`app/lexicon_store.py` + `app/pipeline_holder.py`）**
+   - `UserLexiconStore` 鎖定固定寫入路徑 `lexicon/user_lexicon.yaml`，在 `asyncio.Lock` 保護下驗證欄位（1–20 字、無控制字元、無衝突）、先備份 `.bak`、寫同目錄暫存檔並以 `os.replace` 原子取代。
+   - `PipelineHolder` 先建置好新的 `Pipeline` 與拼音索引才替換記憶體參考，進行中的請求不受影響，下一次辨識立即套用新詞庫。
 
 ---
 
