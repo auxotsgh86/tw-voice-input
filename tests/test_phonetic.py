@@ -129,7 +129,7 @@ def test_category_filter_and_locked_spans() -> None:
 def test_single_sentence_performance_under_10ms() -> None:
     """驗證單句處理效能遠低於規格要求的 10ms 上限。"""
     lexicon = load_lexicon(REPO_LEXICON_PATH)
-    step = PhoneticStep(lexicon, ignore_tone=True)
+    step = PhoneticStep(lexicon, ignore_tone=False, common_word_min_freq=10)
     sentence = "今天看天玉守住月線後準備停損，晚上想去內湖吃薑母鴨配面線糊，順便用星巴克買一送一。"
 
     # 暖機後測量 10 次平均
@@ -139,3 +139,49 @@ def test_single_sentence_performance_under_10ms() -> None:
         step.process(sentence)
     avg_ms = (time.perf_counter() - start) * 1000 / 10
     assert avg_ms < 10.0, f"平均處理時間過慢：{avg_ms:.2f}ms"
+
+
+def test_phonetic_false_positives() -> None:
+    """負面測試：預設設定（比對聲調 + jieba 常用詞保護 + protect）下，10 句正常句子均不得被誤改。"""
+    from app.config import load_config
+    from app.postprocess import build_pipeline
+
+    config = load_config(load_dotenv=False)
+    assert config.phonetic_ignore_tone is False
+    assert config.phonetic_common_word_min_freq == 10
+
+    pipeline, _ = build_pipeline(config)
+
+    normal_sentences = [
+        "居家隔離",
+        "我的極限",
+        "邊疆地區",
+        "成功擊退敵人",
+        "古老的京城",
+        "明天天雨路滑",
+        "車子越線",
+        "用棉線縫衣服",
+        "是樣子貨",
+        "叫我主管過來",
+    ]
+    for sentence in normal_sentences:
+        res = pipeline.run(sentence)
+        assert res.corrected_text == sentence, (
+            f"正常句子遭誤改：{sentence!r} -> {res.corrected_text!r}（corrections={res.corrections}）"
+        )
+        assert res.corrections == []
+
+    # 同時確認所有核心驗收句在新預設設定下依然全部修正成功
+    acceptance_cases = [
+        ("我想吃章鱼鸭，面线不要加零酸盐", "我想吃薑母鴨，麵線不要加磷酸鹽"),
+        ("天玉守住182元，停损月线", "天鈺守住182元，停損月線"),
+        ("叫我主章鱼鸭", "教我煮薑母鴨"),
+        ("去市场买压腿配绵线狐", "去市場買鴨腿配麵線糊"),
+        ("点一碗面线糊", "點一碗麵線糊"),
+    ]
+    for raw, expected in acceptance_cases:
+        res = pipeline.run(raw)
+        assert res.corrected_text == expected, (
+            f"驗收句未正確修正：{raw!r} -> {res.corrected_text!r}（預期 {expected!r}）"
+        )
+

@@ -204,6 +204,23 @@ async function bootstrap() {
   });
 
   // 6. 剪貼簿複製（失敗時自動全選文字提示手動複製）
+  function fallbackSelectCopy(fallbackInputEl = null) {
+    if (!fallbackInputEl) return false;
+    fallbackInputEl.focus();
+    fallbackInputEl.select();
+    try {
+      return Boolean(document.execCommand("copy"));
+    } catch {
+      return false;
+    }
+  }
+
+  function showManualCopyWarning() {
+    showStatus("無法自動寫入剪貼簿，已為您全選文字，請長按或按下 Ctrl+C 手動複製。", {
+      level: "warning",
+    });
+  }
+
   async function copyToClipboard(text, fallbackInputEl = null) {
     if (navigator.clipboard && window.isSecureContext) {
       try {
@@ -214,21 +231,11 @@ async function bootstrap() {
       }
     }
 
-    if (fallbackInputEl) {
-      fallbackInputEl.focus();
-      fallbackInputEl.select();
-      try {
-        if (document.execCommand("copy")) {
-          return true;
-        }
-      } catch {
-        // 忽略並提示手動複製
-      }
+    if (fallbackSelectCopy(fallbackInputEl)) {
+      return true;
     }
 
-    showStatus("無法自動寫入剪貼簿，已為您全選文字，請長按或按下 Ctrl+C 手動複製。", {
-      level: "warning",
-    });
+    showManualCopyWarning();
     return false;
   }
 
@@ -471,33 +478,53 @@ async function bootstrap() {
 
   /**
    * 送出文字至選定 agent：
-   * 一律先複製到剪貼簿，再開啟目標網址；且不阻擋送出，於背景觸發詞庫學習建議。
+   * 在使用者 click 手勢內同步觸發剪貼簿寫入（不 await）與開啟目標網址，
+   * 避免 iOS Safari 因 await 非同步後手勢過期而擋掉開窗；並在背景觸發詞庫學習建議。
    */
-  async function sendTextToAgent(text, agent, { skipLearn = false } = {}) {
+  function sendTextToAgent(text, agent, { skipLearn = false } = {}) {
     const clean = text.trim();
     if (!clean) {
       showToast("目前沒有可送出的文字");
       return;
     }
 
-    // 1. 先複製到剪貼簿（保底機制）
-    const copied = await copyToClipboard(clean, resultText);
     saveHistoryItem(clean);
-
-    // 2. 立刻開啟目標網址（若為「只複製」則不開啟）
     const opensExternal = Boolean(agent && agent.url);
+
+    // 1. 同步發起剪貼簿寫入（不 await，維持 iOS Safari 使用者手勢有效）
+    let copyPromise;
+    if (navigator.clipboard && window.isSecureContext) {
+      copyPromise = navigator.clipboard.writeText(clean).then(
+        () => true,
+        () => fallbackSelectCopy(resultText)
+      );
+    } else {
+      copyPromise = Promise.resolve(fallbackSelectCopy(resultText));
+    }
+
+    // 2. 立即於同一個 click 同步執行緒內開啟目標網址（若為「只複製」則不開窗）
     if (opensExternal) {
       let targetUrl = agent.url;
       if (agent.prefill && targetUrl.includes("{text}")) {
         targetUrl = targetUrl.replace("{text}", encodeURIComponent(clean));
       }
-      // 先提示已複製並立即跳轉，確保手機瀏覽器不擋彈出視窗
-      if (copied) {
-        showToast(`已複製文字，正在開啟 ${agent.name}…`);
+      showToast(`已複製文字，正在開啟 ${agent.name}…`);
+      const popup = window.open(targetUrl, "_blank", "noopener,noreferrer");
+      // iOS standalone PWA 或部分 Safari 設定若擋掉 window.open，改以目前分頁跳轉
+      if (!popup) {
+        window.location.href = targetUrl;
       }
-      window.open(targetUrl, "_blank", "noopener,noreferrer");
-    } else if (copied) {
-      showToast("已複製到剪貼簿");
+      copyPromise.then((ok) => {
+        if (!ok) showManualCopyWarning();
+      });
+    } else {
+      copyPromise.then((ok) => {
+        if (ok) {
+          showToast("已複製到剪貼簿");
+        } else {
+          showManualCopyWarning();
+        }
+      });
     }
 
     // 3. 送出後再於背景處理詞庫建議（絕不擋住送出動作）

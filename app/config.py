@@ -123,6 +123,7 @@ class AppConfig:
     user_lexicon_path: Path
     pipeline_steps: tuple[str, ...]
     phonetic_ignore_tone: bool
+    phonetic_common_word_min_freq: int
     phonetic_categories: tuple[str, ...]
 
     # 靜態檔路徑與日誌層級
@@ -226,7 +227,12 @@ def load_config(base_dir: Path | None = None, load_dotenv: bool = True) -> AppCo
         pipeline_steps = ("opencc", "lexicon", "phonetic")
 
     phonetic_ignore_tone = _parse_bool(
-        os.environ.get("PHONETIC_IGNORE_TONE", "true"), "PHONETIC_IGNORE_TONE"
+        os.environ.get("PHONETIC_IGNORE_TONE", "false"), "PHONETIC_IGNORE_TONE"
+    )
+    phonetic_common_word_min_freq = _parse_positive_int(
+        os.environ.get("PHONETIC_COMMON_WORD_MIN_FREQ", "10"),
+        "PHONETIC_COMMON_WORD_MIN_FREQ",
+        minimum=0,
     )
     phonetic_categories = _parse_csv(
         os.environ.get("PHONETIC_CATEGORIES", "stock,cooking,daily,other")
@@ -256,6 +262,7 @@ def load_config(base_dir: Path | None = None, load_dotenv: bool = True) -> AppCo
         user_lexicon_path=user_lexicon_path,
         pipeline_steps=pipeline_steps,
         phonetic_ignore_tone=phonetic_ignore_tone,
+        phonetic_common_word_min_freq=phonetic_common_word_min_freq,
         phonetic_categories=phonetic_categories,
         static_dir=static_dir,
         log_level=log_level,

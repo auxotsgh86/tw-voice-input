@@ -36,7 +36,7 @@
 | **推論引擎** | **`sherpa-onnx` + INT8 量化模型** | 直接呼叫 ONNX Runtime C++ 核心，免裝龐大的 PyTorch；`model.int8.onnx`（約 228 MB）啟動快、常駐記憶體僅約 500–700 MB，適合 4 核心無 GPU 伺服器。開啟 `use_itn=True` 做數字正規化，語言預設 `zh`（可切換 `auto` 對照中英夾雜效果）。 |
 | **音訊前處理** | **`ffmpeg`** | 吸收 iOS Safari（`audio/mp4`）與 Android Chrome（`audio/webm;codecs=opus`）的錄音格式差異，統一轉為 SenseVoice 規定的 `16kHz / 單聲道 / 16-bit PCM WAV`。 |
 | **繁體與用語轉換** | **OpenCC `s2twp`** | 使用 PyPI `opencc` 套件將簡體輸出轉為台灣繁體與慣用語，且固定排在詞庫前執行，確保詞庫只需維護繁體也不會被二次改寫。 |
-| **拼音同音比對** | **`pypinyin`** | 針對台灣語音輸入常見「同音／近音且聲調不同」（如教／叫、麵／綿）的誤辨特性，預設忽略聲調並支援多音字（`heteronym=True`），只要加入正確詞即可自動修正。 |
+| **拼音同音比對與常用詞保護** | **`pypinyin` + `jieba`（`dict.txt`，MIT）** | 預設比對聲調（`PHONETIC_IGNORE_TONE=false`，可於設定改為忽略聲調）並支援多音字（`heteronym=True`）；啟動時載入一次 `jieba` 詞典詞頻表，待替換詞轉簡體後若詞頻 ≥ `PHONETIC_COMMON_WORD_MIN_FREQ`（預設 `10`）即視為正常常用詞不替換，避免誤傷日常詞彙。 |
 | **後端與前端** | **FastAPI（`--workers 1`）＋ 原生單頁 PWA** | 非同步處理上傳與子程序，單一 worker 確保記憶體內詞庫熱重載即時同步；前端無框架無建置工具，與 API 同源並預設關閉 CORS，透過 `tailscale serve` 提供私有網路 HTTPS。 |
 
 ### 辨識流程與實作細節（五階段）
@@ -63,10 +63,11 @@
 3. **階段 3 — 三段式後處理管線（`app/postprocess/`）**
    - **`OpenCCStep(s2twp)`**：先完成簡轉繁與台灣用語正規化，結果保留為 API 的 `traditional_text`。
    - **`LexiconStep`**：合併載入 `lexicon/lexicon.yaml`（只讀）與 `lexicon/user_lexicon.yaml`（衝突以主詞庫為準）。將所有**保護詞、誤辨詞與英文正確詞**依長度由長到短編譯為**單一 regex 並單次掃描**——可避免連鎖替換（A→B→C）、讓長保護詞擋住短誤辨詞（如「叫我主管」擋住「叫我主」），並對英文詞套用不分大小寫與前後字詞邊界保護。
-   - **`PhoneticStep`**：啟動時對所有 **≥ 2 字的純中文正確詞**建立分長度拼音索引，單句處理時間遠低於 `10ms`。具三重防誤傷保護：
-     1. 保護詞（如「平面線、地面線、表面線」）與既有正確詞所在字元直接遮罩不替換。
-     2. 上游 `LexiconStep` 已修正或鎖定的區段透過 `locked_spans` 傳遞，不再覆蓋。
-     3. 同一滑動視窗命中多個不同正確詞（同音歧義）時**不替換**，寧可不改也不改錯。
+   - **`PhoneticStep`**：啟動時對所有 **≥ 2 字的純中文正確詞**建立分長度拼音索引（預設比對聲調），單句處理時間遠低於 `10ms`。具四重防誤傷保護：
+     1. **常用詞保護**：待替換視窗文字轉簡體後，若在啟動時載入一次的 `jieba` 詞典中詞頻 ≥ `PHONETIC_COMMON_WORD_MIN_FREQ`（預設 `10`），直接略過不替換（例如保護「隔離、極限、邊疆、擊退、京城、棉線」）。
+     2. 保護詞（如「平面線、地面線、表面線、天雨、越線」）與既有正確詞所在字元直接遮罩不替換。
+     3. 上游 `LexiconStep` 已修正或鎖定的區段透過 `locked_spans` 傳遞，不再覆蓋。
+     4. 同一滑動視窗命中多個不同正確詞（同音歧義）時**不替換**，寧可不改也不改錯。
    - **容錯與未來擴充**：任一步驟拋出例外時，管線會記錄錯誤類別（不記文字內容）、跳過該步沿用前一步文字並寫入 `warnings`。未來插入本機小 LLM（`LLMRefineStep`）或千秋輸入法（`ChiaKeyStep`）時，只需新增 `PostProcessor` 實作並註冊至 `STEP_FACTORIES`，既有管線無需修改。
 
 4. **階段 4 — 確認編輯、差異學習與反向保護（`app/suggest.py` + `static/learn.js`）**
@@ -408,6 +409,13 @@ pytest -v
 ```
 
 腳本會輸出完整的 JSON 結果（包含 `raw_text`、`traditional_text`、`corrected_text`、`corrections`、`timing_ms`）。確認哪個語言模式對您的口音與中英夾雜效果較好後，可於 `.env` 調整 `ASR_LANGUAGE`。
+
+### 手機實機驗收清單
+
+- [ ] 透過 Tailscale HTTPS（`https://<機器名>.<tailnet>.ts.net`）開啟 PWA，完成首次設定（裝置與預設 agent）且可正常錄音辨識。
+- [ ] **iOS 上送到 agent 會開啟 App**（確認 Safari 未阻擋同步觸發的開窗／跳轉，且文字已同步複製到剪貼簿）。
+- [ ] 實測各 agent（Claude、ChatGPT、Perplexity、LINE）於手機 App 是否實際吃進 `?q=` / `?text=` 預填參數；若某平台未支援，將 `static/agents.json` 中對應的 `prefill` 設為 `false`。
+- [ ] 驗證確認畫面手動修改文字後送出，切回頁面會出現「加入詞庫？」卡片；點選還原修正後會出現「加入保護詞？」提示。
 
 ---
 

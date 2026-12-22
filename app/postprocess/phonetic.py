@@ -2,9 +2,11 @@
 
 功能與保護機制：
 1. 啟動時使用 pypinyin 將詞庫中所有 2 個字以上的中文正確詞建立拼音索引，確保單句推論在 10ms 內。
-2. 預設忽略聲調（處理「教/叫」「麵/綿」等不同聲調誤辨），亦可透過設定改為比對聲調。
+2. 預設比對聲調（ignore_tone=False），避免正常詞彙遭同音異調誤傷；亦可透過設定改為忽略聲調。
 3. 支援多音字（heteronym=True），視窗內任一讀音組合符合即命中。
-4. 保護機制：
+4. 常用詞保護：啟動時載入一次 jieba 詞典（dict.txt，MIT 授權），待替換的視窗文字轉簡體後若詞頻
+   >= common_word_min_freq（預設 10）則不替換，避免「隔離、極限、邊疆、擊退、京城、棉線」等正常詞被改壞。
+5. 其餘保護機制：
    - 保護詞與詞庫裡既有正確詞所在區段不替換。
    - 前一步驟（LexiconStep）已修正或鎖定的區段不再動。
    - 可透過設定限定生效分類（預設股票、料理、日常、其他全部生效）。
@@ -13,11 +15,16 @@
 
 from __future__ import annotations
 
+import functools
 import itertools
 import logging
 import re
+from collections.abc import Mapping
+from pathlib import Path
 from typing import Sequence
 
+import jieba
+import opencc
 from pypinyin import Style, pinyin
 
 from app.postprocess.base import Correction, StepResult, TextSpan
@@ -31,6 +38,35 @@ _ALL_CJK_RE = re.compile(r"^[\u4e00-\u9fff]+$")
 
 # 單一詞彙多音字笛卡兒積的組合上限，避免極端長詞造成組合爆炸
 _MAX_HETERONYM_COMBINATIONS = 64
+
+
+@functools.lru_cache(maxsize=1)
+def load_jieba_word_freqs() -> dict[str, int]:
+    """載入 jieba 內建詞典（dict.txt，MIT 授權）的詞頻表，整個行程僅載入一次。"""
+    dict_path = Path(jieba.__file__).resolve().parent / "dict.txt"
+    freqs: dict[str, int] = {}
+    with dict_path.open("r", encoding="utf-8") as fp:
+        for raw_line in fp:
+            parts = raw_line.strip().split()
+            if len(parts) < 2:
+                continue
+            word = parts[0]
+            try:
+                freq = int(parts[1])
+            except ValueError:
+                continue
+            # 若同一詞有多筆詞性，保留最高詞頻
+            if freq > freqs.get(word, 0):
+                freqs[word] = freq
+
+    logger.info("常用詞詞頻表載入完成：source=jieba_dict entries=%d", len(freqs))
+    return freqs
+
+
+@functools.lru_cache(maxsize=1)
+def _get_t2s_converter() -> opencc.OpenCC:
+    """取得繁轉簡 OpenCC 轉換器單例（用於查詢 jieba 簡體詞典）。"""
+    return opencc.OpenCC("t2s")
 
 
 def _is_pure_cjk(word: str) -> bool:
@@ -62,13 +98,15 @@ def _limited_product(
 
 
 class PhoneticStep:
-    """基於 pypinyin 的滑動視窗同音自動修正步驟。"""
+    """基於 pypinyin 的滑動視窗同音自動修正步驟（含 jieba 常用詞詞頻保護）。"""
 
     def __init__(
         self,
         lexicon: LexiconData,
-        ignore_tone: bool = True,
+        ignore_tone: bool = False,
         enabled_categories: Sequence[str] | None = None,
+        common_word_min_freq: int = 10,
+        common_word_freqs: Mapping[str, int] | None = None,
     ) -> None:
         self._lexicon = lexicon
         self._ignore_tone = ignore_tone
@@ -76,6 +114,17 @@ class PhoneticStep:
         self._enabled_categories: frozenset[str] | None = (
             frozenset(enabled_categories) if enabled_categories else None
         )
+        self._common_word_min_freq: int = max(0, common_word_min_freq)
+
+        # 僅於啟用常用詞保護時於啟動階段載入一次詞典（跨熱重載共用快取）
+        if self._common_word_min_freq > 0:
+            self._common_word_freqs: Mapping[str, int] = (
+                common_word_freqs if common_word_freqs is not None else load_jieba_word_freqs()
+            )
+            self._t2s: opencc.OpenCC | None = _get_t2s_converter()
+        else:
+            self._common_word_freqs = {}
+            self._t2s = None
 
         # 依字數分桶的拼音索引：{字數: {拼音序列元組: [正確詞, ...]}}
         self._index_by_length: dict[int, dict[tuple[str, ...], list[str]]] = {}
@@ -93,6 +142,14 @@ class PhoneticStep:
     def name(self) -> str:
         """回傳步驟名稱。"""
         return "phonetic"
+
+    def _is_common_word(self, window_text: str) -> tuple[bool, int]:
+        """檢查視窗文字轉簡體後是否為 jieba 詞典中的常用詞（詞頻 >= 門檻）。"""
+        if self._common_word_min_freq <= 0 or self._t2s is None:
+            return False, 0
+        simplified = self._t2s.convert(window_text)
+        freq = self._common_word_freqs.get(simplified, 0)
+        return freq >= self._common_word_min_freq, freq
 
     def _get_char_readings(self, ch: str) -> tuple[str, ...]:
         """取得單一漢字的所有可能讀音（具記憶體快取）。"""
@@ -129,7 +186,6 @@ class PhoneticStep:
                     selected_terms.append(term)
 
         for term in selected_terms:
-            # 對整個詞取多音字讀音（利用 pypinyin 詞組分析提升準確度），並與單字讀音合併
             word_readings = pinyin(term, style=self._style, heteronym=True, strict=False)
             if len(word_readings) != len(term):
                 continue
@@ -222,7 +278,6 @@ class PhoneticStep:
                     continue
 
                 window_readings = [char_readings[pos] for pos in range(i, end)]
-                # 上方已檢查非 None，型別收斂供靜態分析
                 safe_readings: list[tuple[str, ...]] = [
                     r for r in window_readings if r is not None
                 ]
@@ -246,11 +301,21 @@ class PhoneticStep:
                         length,
                         len(matched_terms),
                     )
-                    # 該長視窗存在歧義，不退回較短視窗硬改，以免誤傷
                     break
 
                 target = next(iter(matched_terms))
                 if target != window_text:
+                    # 常用詞保護：若原視窗文字在 jieba 詞典中詞頻達到門檻，不替換以免誤傷正常詞
+                    is_common, freq = self._is_common_word(window_text)
+                    if is_common:
+                        logger.debug(
+                            "同音視窗命中常用詞，已保護略過替換：start=%d window_len=%d freq=%d",
+                            i,
+                            length,
+                            freq,
+                        )
+                        continue
+
                     chars[i:end] = list(target)
                     corrections.append(
                         Correction(

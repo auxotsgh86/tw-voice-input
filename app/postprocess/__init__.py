@@ -38,11 +38,12 @@ def _build_lexicon_step(config: AppConfig, lexicon: LexiconData) -> PostProcesso
 
 
 def _build_phonetic_step(config: AppConfig, lexicon: LexiconData) -> PostProcessor:
-    """建立拼音同音自動修正步驟。"""
+    """建立拼音同音自動修正步驟（含 jieba 常用詞詞頻保護）。"""
     return PhoneticStep(
         lexicon=lexicon,
         ignore_tone=config.phonetic_ignore_tone,
         enabled_categories=config.phonetic_categories or None,
+        common_word_min_freq=config.phonetic_common_word_min_freq,
     )
 
 
