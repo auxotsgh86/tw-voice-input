@@ -509,9 +509,12 @@ async function bootstrap() {
         targetUrl = targetUrl.replace("{text}", encodeURIComponent(clean));
       }
       showToast(`已複製文字，正在開啟 ${agent.name}…`);
-      const popup = window.open(targetUrl, "_blank", "noopener,noreferrer");
-      // iOS standalone PWA 或部分 Safari 設定若擋掉 window.open，改以目前分頁跳轉
-      if (!popup) {
+      // 注意：window.open 傳入 "noopener" 依 HTML 標準一定回傳 null，
+      // 故改為開啟後手動清除 popup.opener，僅在開窗真的被阻擋時才退回同分頁跳轉。
+      const popup = window.open(targetUrl, "_blank");
+      if (popup) {
+        popup.opener = null;
+      } else {
         window.location.href = targetUrl;
       }
       copyPromise.then((ok) => {

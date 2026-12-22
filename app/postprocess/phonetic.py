@@ -143,13 +143,59 @@ class PhoneticStep:
         """回傳步驟名稱。"""
         return "phonetic"
 
+    def _get_word_freq(self, text: str) -> int:
+        """查詢繁體片段轉簡體後在 jieba 詞典中的詞頻；未啟用常用詞保護時回傳 0。"""
+        if self._common_word_min_freq <= 0 or self._t2s is None or not text:
+            return 0
+        simplified = self._t2s.convert(text)
+        return self._common_word_freqs.get(simplified, 0)
+
     def _is_common_word(self, window_text: str) -> tuple[bool, int]:
         """檢查視窗文字轉簡體後是否為 jieba 詞典中的常用詞（詞頻 >= 門檻）。"""
+        freq = self._get_word_freq(window_text)
+        return freq >= self._common_word_min_freq and self._common_word_min_freq > 0, freq
+
+    def _has_common_word_boundary(
+        self,
+        chars: Sequence[str],
+        start: int,
+        end: int,
+    ) -> tuple[bool, str, int]:
+        """詞邊界檢查：若視窗首字與前一字、或末字與後一字組成常用詞，代表跨詞切分，應避免替換。
+
+        若相鄰字與更外側字已組成詞頻更高的既有常用詞（例如「一碗｜面線糊」中「一碗」1097 > 「碗面」25），
+        則視為該相鄰字屬於外側詞彙，不誤擋正常邊界。
+        """
         if self._common_word_min_freq <= 0 or self._t2s is None:
-            return False, 0
-        simplified = self._t2s.convert(window_text)
-        freq = self._common_word_freqs.get(simplified, 0)
-        return freq >= self._common_word_min_freq, freq
+            return False, "", 0
+
+        n = len(chars)
+
+        # 左邊界：chars[start - 1] + chars[start]
+        if start > 0 and _CJK_CHAR_RE.match(chars[start - 1]):
+            left_cross_freq = self._get_word_freq(chars[start - 1] + chars[start])
+            if left_cross_freq >= self._common_word_min_freq:
+                left_outer_freq = (
+                    self._get_word_freq(chars[start - 2] + chars[start - 1])
+                    if start >= 2 and _CJK_CHAR_RE.match(chars[start - 2])
+                    else 0
+                )
+                if left_cross_freq >= left_outer_freq:
+                    return True, "left", left_cross_freq
+
+        # 右邊界：chars[end - 1] + chars[end]
+        if end < n and _CJK_CHAR_RE.match(chars[end]):
+            right_cross_freq = self._get_word_freq(chars[end - 1] + chars[end])
+            if right_cross_freq >= self._common_word_min_freq:
+                right_outer_freq = (
+                    self._get_word_freq(chars[end] + chars[end + 1])
+                    if end + 1 < n and _CJK_CHAR_RE.match(chars[end + 1])
+                    else 0
+                )
+                if right_cross_freq >= right_outer_freq:
+                    return True, "right", right_cross_freq
+
+        return False, "", 0
 
     def _get_char_readings(self, ch: str) -> tuple[str, ...]:
         """取得單一漢字的所有可能讀音（具記憶體快取）。"""
@@ -313,6 +359,18 @@ class PhoneticStep:
                             i,
                             length,
                             freq,
+                        )
+                        continue
+
+                    # 詞邊界保護：首字與前一字、或末字與後一字組成常用詞時不跨詞替換
+                    is_boundary, side, b_freq = self._has_common_word_boundary(chars, i, end)
+                    if is_boundary:
+                        logger.debug(
+                            "同音視窗命中常用詞邊界，已保護略過替換：start=%d window_len=%d side=%s freq=%d",
+                            i,
+                            length,
+                            side,
+                            b_freq,
                         )
                         continue
 

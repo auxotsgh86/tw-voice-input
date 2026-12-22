@@ -15,9 +15,9 @@ REPO_LEXICON_PATH = Path(__file__).resolve().parent.parent / "lexicon" / "lexico
 
 
 def test_homophone_correction_and_ignore_tone() -> None:
-    """驗證同音修正與預設忽略聲調生效（含天鈺、麵線、教我煮）。"""
+    """驗證同音修正與開啟忽略聲調模式生效（含天鈺、麵線、綿線狐）。"""
     lexicon = load_lexicon(REPO_LEXICON_PATH)
-    step = PhoneticStep(lexicon, ignore_tone=True)
+    step = PhoneticStep(lexicon, ignore_tone=True, common_word_min_freq=10)
 
     # 天玉(tian1 yu4) -> 天鈺(tian1 yu4)
     res1 = step.process("天玉守住月線")
@@ -34,9 +34,9 @@ def test_homophone_correction_and_ignore_tone() -> None:
     assert res2.corrections[0].from_text == "面線"
     assert res2.corrections[0].to == "麵線"
 
-    # 忽略聲調：叫(jiao4)我主(zhu3) -> 教(jiao1)我煮(zhu3)
-    res3 = step.process("叫我主晚餐")
-    assert res3.text == "教我煮晚餐"
+    # 忽略聲調：綿(mian2)線(xian4)狐(hu2) -> 麵(mian4)線(xian4)糊(hu2)
+    res3 = step.process("點一碗綿線狐")
+    assert res3.text == "點一碗麵線糊"
 
 
 def test_tone_sensitive_mode() -> None:
@@ -163,6 +163,8 @@ def test_phonetic_false_positives() -> None:
         "用棉線縫衣服",
         "是樣子貨",
         "叫我主管過來",
+        "叫我煮飯",
+        "教我主持",
     ]
     for sentence in normal_sentences:
         res = pipeline.run(sentence)
@@ -184,4 +186,29 @@ def test_phonetic_false_positives() -> None:
         assert res.corrected_text == expected, (
             f"驗收句未正確修正：{raw!r} -> {res.corrected_text!r}（預期 {expected!r}）"
         )
+
+
+def test_phonetic_boundary_check_prevents_cross_word_damage() -> None:
+    """驗證 PhoneticStep 詞邊界檢查：即使詞庫含片語或短詞，跨過常用詞邊界時仍不得替換。"""
+    # 刻意建立不含 protect 的測試詞庫，純粹驗證 PhoneticStep 邊界保護生效
+    lexicon = LexiconData(
+        terms_by_category={"cooking": ("教我煮", "麵線", "麵線糊"), "stock": ("視陽",)},
+        corrections=(),
+        global_protect=(),
+    )
+    step = PhoneticStep(lexicon, ignore_tone=True, common_word_min_freq=10)
+
+    # 右邊界為常用詞：「主持」(5153)、「煮飯」(96)、「樣子」(5676)
+    assert step.process("教我主持").text == "教我主持"
+    assert step.process("叫我煮飯").text == "叫我煮飯"
+    assert step.process("是樣子貨").text == "是樣子貨"
+
+    # 左邊界為常用詞：「平面」(2057)、「地面」(6096)、「表面」(4833)
+    assert step.process("畫一條平面線").text == "畫一條平面線"
+    assert step.process("檢查地面線").text == "檢查地面線"
+    assert step.process("標記表面線").text == "標記表面線"
+
+    # 外側已有更強常用詞（「一碗」1097 > 「碗面」25）時不應誤擋正常修正
+    assert step.process("點一碗面線糊").text == "點一碗麵線糊"
+
 
