@@ -394,6 +394,12 @@ source .venv/bin/activate
 pytest -v
 ```
 
+前端剪貼簿降級複製的測試（需要 Node.js 22.7 以上，不必安裝套件）：
+
+```bash
+node --test tests/clipboard.test.mjs
+```
+
 涵蓋詞庫驗證與保護詞、同音修正與效能（<10ms）、管線串接與例外容錯、差異建議、使用者詞庫原子寫入與備份、ffmpeg 多格式轉檔與暫存目錄清理、以及 FastAPI 端到端熱重載測試。
 
 ### 使用真實模型手動驗收單一音檔（支援 `zh` / `auto` 對照）

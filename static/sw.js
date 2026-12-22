@@ -13,6 +13,7 @@ const STATIC_ASSETS = [
   "/index.html",
   "/style.css",
   "/app.js",
+  "/clipboard.js",
   "/settings.js",
   "/learn.js",
   "/agents.json",

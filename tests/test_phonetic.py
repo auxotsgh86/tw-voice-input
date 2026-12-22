@@ -142,7 +142,7 @@ def test_single_sentence_performance_under_10ms() -> None:
 
 
 def test_phonetic_false_positives() -> None:
-    """負面測試：預設設定（比對聲調 + jieba 常用詞保護 + protect）下，10 句正常句子均不得被誤改。"""
+    """負面測試：預設設定（比對聲調 + jieba 常用詞保護 + protect）下，正常句子均不得被誤改。"""
     from app.config import load_config
     from app.postprocess import build_pipeline
 
@@ -165,6 +165,13 @@ def test_phonetic_false_positives() -> None:
         "叫我主管過來",
         "叫我煮飯",
         "教我主持",
+        "叫我主要負責這個",
+        "叫我主修音樂",
+        "叫我主張權利",
+        "他叫我主辦活動",
+        "老師叫我主導專案",
+        "運動前先壓腿拉筋",
+        "每天練壓腿",
     ]
     for sentence in normal_sentences:
         res = pipeline.run(sentence)
@@ -178,6 +185,8 @@ def test_phonetic_false_positives() -> None:
         ("我想吃章鱼鸭，面线不要加零酸盐", "我想吃薑母鴨，麵線不要加磷酸鹽"),
         ("天玉守住182元，停损月线", "天鈺守住182元，停損月線"),
         ("叫我主章鱼鸭", "教我煮薑母鴨"),
+        ("叫我主一道菜", "教我煮一道菜"),
+        ("叫我主菜", "教我煮菜"),
         ("去市场买压腿配绵线狐", "去市場買鴨腿配麵線糊"),
         ("点一碗面线糊", "點一碗麵線糊"),
     ]

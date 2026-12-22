@@ -9,6 +9,7 @@
  * 5. 最近 20 筆本機歷史紀錄與完整繁體中文錯誤處理（絕不白畫面）。
  */
 
+import { copyWithExecCommand } from "./clipboard.js";
 import { initLearnController } from "./learn.js";
 import {
   fetchAgents,
@@ -204,21 +205,11 @@ async function bootstrap() {
   });
 
   // 6. 剪貼簿複製（失敗時自動全選文字提示手動複製）
-  function fallbackSelectCopy(fallbackInputEl = null) {
-    if (!fallbackInputEl) return false;
-    fallbackInputEl.focus();
-    fallbackInputEl.select();
-    try {
-      return Boolean(document.execCommand("copy"));
-    } catch {
-      return false;
-    }
-  }
-
-  function showManualCopyWarning() {
-    showStatus("無法自動寫入剪貼簿，已為您全選文字，請長按或按下 Ctrl+C 手動複製。", {
-      level: "warning",
-    });
+  function showManualCopyWarning(fallbackInputEl) {
+    const message = fallbackInputEl
+      ? "無法自動寫入剪貼簿，已為您全選文字，請長按或按下 Ctrl+C 手動複製。"
+      : "無法自動寫入剪貼簿，請長按該筆紀錄的文字手動複製。";
+    showStatus(message, { level: "warning" });
   }
 
   async function copyToClipboard(text, fallbackInputEl = null) {
@@ -231,11 +222,11 @@ async function bootstrap() {
       }
     }
 
-    if (fallbackSelectCopy(fallbackInputEl)) {
+    if (copyWithExecCommand(text, fallbackInputEl)) {
       return true;
     }
 
-    showManualCopyWarning();
+    showManualCopyWarning(fallbackInputEl);
     return false;
   }
 
@@ -480,8 +471,9 @@ async function bootstrap() {
    * 送出文字至選定 agent：
    * 在使用者 click 手勢內同步觸發剪貼簿寫入（不 await）與開啟目標網址，
    * 避免 iOS Safari 因 await 非同步後手勢過期而擋掉開窗；並在背景觸發詞庫學習建議。
+   * fallbackInputEl 只在文字就是來自該輸入框時才傳入；歷史紀錄不傳，以免複製到輸入框的內容。
    */
-  function sendTextToAgent(text, agent, { skipLearn = false } = {}) {
+  function sendTextToAgent(text, agent, { skipLearn = false, fallbackInputEl = null } = {}) {
     const clean = text.trim();
     if (!clean) {
       showToast("目前沒有可送出的文字");
@@ -496,10 +488,10 @@ async function bootstrap() {
     if (navigator.clipboard && window.isSecureContext) {
       copyPromise = navigator.clipboard.writeText(clean).then(
         () => true,
-        () => fallbackSelectCopy(resultText)
+        () => copyWithExecCommand(clean, fallbackInputEl)
       );
     } else {
-      copyPromise = Promise.resolve(fallbackSelectCopy(resultText));
+      copyPromise = Promise.resolve(copyWithExecCommand(clean, fallbackInputEl));
     }
 
     // 2. 立即於同一個 click 同步執行緒內開啟目標網址（若為「只複製」則不開窗）
@@ -518,14 +510,14 @@ async function bootstrap() {
         window.location.href = targetUrl;
       }
       copyPromise.then((ok) => {
-        if (!ok) showManualCopyWarning();
+        if (!ok) showManualCopyWarning(fallbackInputEl);
       });
     } else {
       copyPromise.then((ok) => {
         if (ok) {
           showToast("已複製到剪貼簿");
         } else {
-          showManualCopyWarning();
+          showManualCopyWarning(fallbackInputEl);
         }
       });
     }
@@ -543,7 +535,7 @@ async function bootstrap() {
   }
 
   btnSendAgent.addEventListener("click", () => {
-    sendTextToAgent(resultText.value, getSelectedAgent());
+    sendTextToAgent(resultText.value, getSelectedAgent(), { fallbackInputEl: resultText });
   });
 
   btnCopy.addEventListener("click", async () => {
