@@ -1,0 +1,25 @@
+# 模型檔（體積大，透過 scripts/download_model.sh 下載）
+models/
+
+# Python 虛擬環境與快取
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.coverage
+htmlcov/
+
+# 本機環境變數
+.env
+
+# App 動態寫入的使用者詞庫與備份（不納入版控，請依 README 說明定期備份）
+lexicon/user_lexicon.yaml
+lexicon/user_lexicon.yaml.bak
+lexicon/user_lexicon.yaml.tmp*
+
+# 作業系統與編輯器暫存檔
+.DS_Store
+*.swp
+*.swo

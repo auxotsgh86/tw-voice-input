@@ -1,0 +1,10 @@
+# 執行期依賴套件（已於 Ubuntu 24.04 / Python 3.12.16 驗證相容）
+sherpa-onnx==2.0.4
+fastapi==0.168.3
+uvicorn==0.58.0
+opencc==1.4.2
+pypinyin==0.56.0
+python-multipart==0.0.37
+pyyaml==6.0.5
+numpy==2.5.5
+soundfile==0.14.0
