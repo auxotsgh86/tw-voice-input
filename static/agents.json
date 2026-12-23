@@ -1,0 +1,44 @@
+[
+  {
+    "id": "claude",
+    "name": "Claude",
+    "url": "https://claude.ai/new?q={text}",
+    "prefill": true,
+    "note": "依據 Claude 連結參數慣例與社群文件（手機 App 是否支援 ?q= 留待手機驗收確認）"
+  },
+  {
+    "id": "chatgpt",
+    "name": "ChatGPT",
+    "url": "https://chatgpt.com/?q={text}",
+    "prefill": true,
+    "note": "依據公開安全公告與社群整理之 ?q= 參數（手機 App 是否支援 ?q= 留待手機驗收確認）"
+  },
+  {
+    "id": "gemini",
+    "name": "Gemini",
+    "url": "https://gemini.google.com/app",
+    "prefill": false,
+    "note": "依據 Google 官方入口頁（無可靠 URL 預填參數，先複製再貼上）"
+  },
+  {
+    "id": "perplexity",
+    "name": "Perplexity",
+    "url": "https://www.perplexity.ai/search?q={text}",
+    "prefill": true,
+    "note": "依據瀏覽器搜尋引擎查詢參數慣例（手機 App 是否支援 ?q= 留待手機驗收確認）"
+  },
+  {
+    "id": "line",
+    "name": "LINE",
+    "url": "https://line.me/R/share?text={text}",
+    "prefill": true,
+    "note": "依據 LINE 官方分享 URL Scheme 文件"
+  },
+  {
+    "id": "copy",
+    "name": "只複製",
+    "url": null,
+    "prefill": false,
+    "note": "僅將文字複製到剪貼簿，不開啟外部網頁或 App"
+  }
+]
