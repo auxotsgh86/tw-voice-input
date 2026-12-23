@@ -97,6 +97,30 @@ def _resolve_path(raw: str, base_dir: Path) -> Path:
     return (base_dir / path).resolve()
 
 
+def _parse_step_timeouts_ms(raw: str) -> dict[str, int]:
+    """解析 PIPELINE_STEP_TIMEOUTS_MS（格式如 'context:1500,chiakey:800'）。"""
+    result: dict[str, int] = {}
+    if not raw.strip():
+        return result
+    for entry in raw.split(","):
+        item = entry.strip()
+        if not item:
+            continue
+        if ":" not in item:
+            raise ValueError(
+                f"環境變數 PIPELINE_STEP_TIMEOUTS_MS 格式不正確：{item!r}（應為「步驟名:毫秒數」）"
+            )
+        step_name, ms_str = item.split(":", 1)
+        step_name = step_name.strip()
+        if not step_name:
+            raise ValueError("環境變數 PIPELINE_STEP_TIMEOUTS_MS 包含空的步驟名稱")
+        ms_val = _parse_positive_int(
+            ms_str, f"PIPELINE_STEP_TIMEOUTS_MS({step_name})", minimum=1
+        )
+        result[step_name] = ms_val
+    return result
+
+
 @dataclass(frozen=True)
 class AppConfig:
     """應用程式執行期不可變設定物件。"""
@@ -129,6 +153,15 @@ class AppConfig:
     # 靜態檔路徑與日誌層級
     static_dir: Path
     log_level: str
+
+    # 後處理步驟逾時（毫秒）與背景執行併發上限（具預設值以保持既有建構相容）
+    pipeline_step_timeouts_ms: tuple[tuple[str, int], ...] = ()
+    pipeline_max_timeout_concurrency: int = 2
+
+    @property
+    def step_timeouts_map(self) -> dict[str, int]:
+        """以字典形式回傳各步驟逾時設定（毫秒）。"""
+        return dict(self.pipeline_step_timeouts_ms)
 
     @property
     def max_upload_bytes(self) -> int:
@@ -226,6 +259,15 @@ def load_config(base_dir: Path | None = None, load_dotenv: bool = True) -> AppCo
     if not pipeline_steps:
         pipeline_steps = ("opencc", "lexicon", "phonetic")
 
+    step_timeouts_dict = _parse_step_timeouts_ms(
+        os.environ.get("PIPELINE_STEP_TIMEOUTS_MS", "")
+    )
+    pipeline_max_timeout_concurrency = _parse_positive_int(
+        os.environ.get("PIPELINE_MAX_TIMEOUT_CONCURRENCY", "2"),
+        "PIPELINE_MAX_TIMEOUT_CONCURRENCY",
+        minimum=1,
+    )
+
     phonetic_ignore_tone = _parse_bool(
         os.environ.get("PHONETIC_IGNORE_TONE", "false"), "PHONETIC_IGNORE_TONE"
     )
@@ -266,4 +308,6 @@ def load_config(base_dir: Path | None = None, load_dotenv: bool = True) -> AppCo
         phonetic_categories=phonetic_categories,
         static_dir=static_dir,
         log_level=log_level,
+        pipeline_step_timeouts_ms=tuple(step_timeouts_dict.items()),
+        pipeline_max_timeout_concurrency=pipeline_max_timeout_concurrency,
     )

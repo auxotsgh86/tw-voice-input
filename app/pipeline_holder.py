@@ -48,12 +48,19 @@ class PipelineHolder:
         """取得目前生效中的合併詞庫快照參考。"""
         return self._lexicon
 
+    @property
+    def phonetic_index(self):
+        """取得目前生效中的共用拼音索引參考（隨熱重載與詞庫同步切換）。"""
+        return self._pipeline.phonetic_index
+
     def _rebuild_and_swap_sync(self) -> LexiconData:
-        """建立全新 Pipeline 後再原子替換參考；若建置失敗則維持原生效管線不變。"""
+        """建立全新 Pipeline（含新詞庫與新共用拼音索引）後再原子替換參考。"""
         new_pipeline, new_lexicon = build_pipeline(self._config)
+        old_pipeline = self._pipeline
         # 建好新的才替換參考，正在執行的請求仍安全持有舊參考
         self._pipeline = new_pipeline
         self._lexicon = new_lexicon
+        old_pipeline.close()
         logger.info(
             "後處理管線熱重載完成：terms=%d corrections=%d protect=%d",
             new_lexicon.terms_count,

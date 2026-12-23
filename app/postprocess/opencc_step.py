@@ -6,11 +6,9 @@
 
 from __future__ import annotations
 
-from typing import Sequence
-
 import opencc
 
-from app.postprocess.base import StepResult, TextSpan
+from app.postprocess.base import StepContext, StepResult
 
 
 class OpenCCStep:
@@ -25,17 +23,13 @@ class OpenCCStep:
         """回傳步驟名稱。"""
         return "opencc"
 
-    def process(
-        self,
-        text: str,
-        locked_spans: Sequence[TextSpan] = (),
-    ) -> StepResult:
+    def process(self, context: StepContext) -> StepResult:
         """執行繁簡與台灣用語轉換。
 
         OpenCC 轉換屬於基礎字形正規化，不計入詞庫修正高亮清單（corrections 留空），
         轉換結果由 Pipeline 保存於 step_outputs["opencc"] 作為 API 的 traditional_text。
         """
-        if not text:
+        if not context.text:
             return StepResult(text="")
-        converted = self._converter.convert(text)
+        converted = self._converter.convert(context.text)
         return StepResult(text=converted)

@@ -105,6 +105,7 @@ def create_app(
             app_config.port,
         )
         yield
+        holder.pipeline.close()
         logger.info("語音辨識服務已關閉")
 
     application = FastAPI(
@@ -211,10 +212,10 @@ def create_app(
             sample_rate=prepared.sample_rate,
         )
 
-        # 3. 取得目前生效中的 Pipeline 參考並執行後處理（熱重載不影響進行中的請求）
+        # 3. 取得目前生效中的 Pipeline 參考並以非同步執行後處理（有設逾時的步驟不阻塞 event loop）
         pp_start = time.perf_counter()
         pipeline = holder.pipeline
-        pp_result = pipeline.run(asr_result.text)
+        pp_result = await pipeline.run_async(asr_result.text)
         postprocess_ms = int((time.perf_counter() - pp_start) * 1000)
         total_ms = int((time.perf_counter() - total_start) * 1000)
 

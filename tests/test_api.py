@@ -217,3 +217,97 @@ def test_manual_lexicon_reload_endpoint(
             files={"audio": ("voice.wav", sample_wav_bytes, "audio/wav")},
         )
         assert t_still_ok.json()["corrected_text"] == "這裡有測試新詞與第二正詞"
+
+
+def test_slow_step_timeout_does_not_block_health_endpoint(
+    isolated_config: AppConfig,
+    sample_wav_bytes: bytes,
+) -> None:
+    """驗證設有逾時的慢步驟在背景執行等待期間，/health 仍能正常即時回應，且逾時後跳過寫入 warnings。"""
+    import asyncio
+    import threading
+    import time
+
+    import httpx
+
+    from app.postprocess import LexiconStep, OpenCCStep, Pipeline, StepContext, StepResult
+
+    entered_slow = threading.Event()
+    release_slow = threading.Event()
+
+    class _BlockingSlowStep:
+        @property
+        def name(self) -> str:
+            return "slow_context"
+
+        def process(self, context: StepContext) -> StepResult:
+            del context
+            entered_slow.set()
+            # 刻意阻塞較久，確認等待期間 event loop 仍可處理 /health
+            release_slow.wait(timeout=1.5)
+            return StepResult(text="逾時後才算完的結果")
+
+    fake_engine = FakeASREngine(text="我想吃章鱼鸭", language="zh")
+    application = create_app(config=isolated_config, asr_engine=fake_engine)
+
+    async def _run_concurrent_requests() -> None:
+        async with application.router.lifespan_context(application):
+            holder = application.state.pipeline_holder
+            lexicon = holder.lexicon
+            shared_index = holder.phonetic_index
+            custom_pipeline = Pipeline(
+                [OpenCCStep("s2twp"), _BlockingSlowStep(), LexiconStep(lexicon)],
+                lexicon=lexicon,
+                phonetic_index=shared_index,
+                step_timeouts_ms={"slow_context": 180},
+                max_timeout_concurrency=1,
+            )
+            holder._pipeline = custom_pipeline  # noqa: SLF001 — 測試專用注入慢步驟管線
+
+            transport = httpx.ASGITransport(app=application)
+            async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+                transcribe_task = asyncio.create_task(
+                    client.post(
+                        "/api/transcribe",
+                        files={"audio": ("voice.wav", sample_wav_bytes, "audio/wav")},
+                    )
+                )
+
+                # 等到請求確實進入慢步驟背景執行緒後，立刻發送 /health
+                for _ in range(100):
+                    if entered_slow.is_set():
+                        break
+                    await asyncio.sleep(0.01)
+                assert entered_slow.is_set(), "慢步驟未被呼叫"
+
+                health_start = time.perf_counter()
+                health_resp = await client.get("/health")
+                health_elapsed = time.perf_counter() - health_start
+
+                # /health 必須在慢步驟尚未逾時／結束前就立即回應 200
+                assert health_resp.status_code == 200
+                assert health_resp.json()["status"] == "ok"
+                assert health_elapsed < 0.12
+
+                transcribe_resp = await transcribe_task
+                assert transcribe_resp.status_code == 200
+                body = transcribe_resp.json()
+                assert body["raw_text"] == "我想吃章鱼鸭"
+                assert body["traditional_text"] == "我想吃章魚鴨"
+                assert body["corrected_text"] == "我想吃薑母鴨"
+                assert any("slow_context" in w and "逾時" in w for w in body["warnings"])
+                assert set(body.keys()) == {
+                    "raw_text",
+                    "traditional_text",
+                    "corrected_text",
+                    "corrections",
+                    "language",
+                    "audio_duration_sec",
+                    "timing_ms",
+                    "warnings",
+                }
+            release_slow.set()
+            custom_pipeline.close()
+
+    asyncio.run(_run_concurrent_requests())
+

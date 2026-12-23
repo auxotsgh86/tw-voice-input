@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from app.postprocess.base import StepContext
 from app.postprocess.lexicon import (
     CorrectionRule,
     LexiconData,
@@ -16,6 +17,11 @@ from app.postprocess.lexicon import (
 )
 
 REPO_LEXICON_PATH = Path(__file__).resolve().parent.parent / "lexicon" / "lexicon.yaml"
+
+
+def _ctx(text: str, lexicon: LexiconData) -> StepContext:
+    """建立供單元測試使用的唯讀 StepContext。"""
+    return StepContext(text=text, lexicon=lexicon)
 
 
 def test_default_lexicon_all_corrections() -> None:
@@ -33,7 +39,7 @@ def test_default_lexicon_all_corrections() -> None:
         ("叫我主一道菜", "教我煮一道菜", "叫我主", "教我煮"),
     ]
     for source, expected, exp_from, exp_to in cases:
-        result = step.process(source)
+        result = step.process(_ctx(source, lexicon))
         assert result.text == expected
         assert len(result.corrections) == 1
         corr = result.corrections[0]
@@ -55,11 +61,11 @@ def test_protect_prevents_false_correction() -> None:
         "叫我主人回來",
         "叫我主動聯絡",
     ]:
-        result = step.process(protected_sentence)
+        result = step.process(_ctx(protected_sentence, lexicon))
         assert result.text == protected_sentence
         assert result.corrections == []
 
-    normal = step.process("叫我主一道菜")
+    normal = step.process(_ctx("叫我主一道菜", lexicon))
     assert normal.text == "教我煮一道菜"
     assert len(normal.corrections) == 1
 
@@ -78,11 +84,11 @@ def test_longest_match_first_and_no_chained_replacement() -> None:
     step = LexiconStep(lexicon)
 
     # 長詞優先：「甲乙丙」應優先於「甲乙」
-    res_long = step.process("測試甲乙丙結束")
+    res_long = step.process(_ctx("測試甲乙丙結束", lexicon))
     assert res_long.text == "測試長詞結果結束"
 
     # 不連鎖替換：「甲乙」換成「丙丁」後不可再被換成「戊己」
-    res_no_chain = step.process("測試甲乙結束")
+    res_no_chain = step.process(_ctx("測試甲乙結束", lexicon))
     assert res_no_chain.text == "測試丙丁結束"
     assert len(res_no_chain.corrections) == 1
 
@@ -92,21 +98,21 @@ def test_english_case_insensitive_and_word_boundary() -> None:
     lexicon = load_lexicon(REPO_LEXICON_PATH)
     step = LexiconStep(lexicon)
 
-    res1 = step.process("我用 Foodpanda 和 FOODPANDA 叫外送")
+    res1 = step.process(_ctx("我用 Foodpanda 和 FOODPANDA 叫外送", lexicon))
     assert res1.text == "我用 foodpanda 和 foodpanda 叫外送"
     assert len(res1.corrections) == 2
 
-    res2 = step.process("用 uber eats 訂晚餐")
+    res2 = step.process(_ctx("用 uber eats 訂晚餐", lexicon))
     assert res2.text == "用 Uber Eats 訂晚餐"
     assert len(res2.corrections) == 1
 
     # 英文已經是正確大小寫時不計入 corrections
-    res_same = step.process("我用 foodpanda 點餐")
+    res_same = step.process(_ctx("我用 foodpanda 點餐", lexicon))
     assert res_same.text == "我用 foodpanda 點餐"
     assert res_same.corrections == []
 
     # 嵌在其他英文字母或數字中間時不可誤改
-    res_boundary = step.process("myFoodpandaApp foodpanda2 xFOODPANDAy")
+    res_boundary = step.process(_ctx("myFoodpandaApp foodpanda2 xFOODPANDAy", lexicon))
     assert res_boundary.text == "myFoodpandaApp foodpanda2 xFOODPANDAy"
     assert res_boundary.corrections == []
 

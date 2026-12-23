@@ -18,7 +18,7 @@ from typing import Any, Sequence
 
 import yaml
 
-from app.postprocess.base import Correction, StepResult, TextSpan
+from app.postprocess.base import Correction, StepContext, StepResult, TextSpan
 
 logger = logging.getLogger(__name__)
 
@@ -443,12 +443,10 @@ class LexiconStep:
         regex_parts = [_build_token_regex(tok) for tok, _ in sorted_tokens]
         self._pattern = re.compile("|".join(regex_parts))
 
-    def process(
-        self,
-        text: str,
-        locked_spans: Sequence[TextSpan] = (),
-    ) -> StepResult:
+    def process(self, context: StepContext) -> StepResult:
         """對輸入文字執行單次掃描替換，並記錄所有修正與保護區段。"""
+        text = context.text
+        locked_spans = context.locked_spans
         if not text or self._pattern is None:
             return StepResult(text=text)
 
