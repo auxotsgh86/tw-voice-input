@@ -9,6 +9,7 @@
  * 5. 最近 20 筆本機歷史紀錄與完整繁體中文錯誤處理（絕不白畫面）。
  */
 
+import { validateUploadedAudioFile } from "./audio_upload.js";
 import { copyWithExecCommand } from "./clipboard.js";
 import { initLearnController } from "./learn.js";
 import {
@@ -54,6 +55,8 @@ async function bootstrap() {
   const recordTimer = document.getElementById("record-timer");
   const btnRecord = document.getElementById("btn-record");
   const btnRecordText = document.getElementById("btn-record-text");
+  const audioFileInput = document.getElementById("audio-file-input");
+  const btnUploadAudio = document.getElementById("btn-upload-audio");
 
   const resultSection = document.getElementById("result-section");
   const resultMeta = document.getElementById("result-meta");
@@ -568,11 +571,12 @@ async function bootstrap() {
     startRecording();
   });
 
-  // 9. 音訊上傳與辨識（附網路逾時與重送機制）
+  // 9. 音訊上傳與辨識（錄音與檔案上傳共用，附網路逾時與重送機制）
   async function uploadAndTranscribe(payload) {
     if (!payload || isUploading) return;
     isUploading = true;
     btnRecord.disabled = true;
+    btnUploadAudio.disabled = true;
     btnRetryUpload.disabled = true;
     recordStateLabel.textContent = "辨識處理中，請稍候…";
     btnRecordText.textContent = "辨識中…";
@@ -604,12 +608,13 @@ async function bootstrap() {
       const isAbort = err && err.name === "AbortError";
       const msg = isAbort
         ? "連線逾時，請確認 Tailscale 是否已連線以及伺服器運作正常。"
-        : "網路連線失敗，請檢查手機 Tailscale 是否已連線後重送。";
+        : "網路連線失敗，請檢查連線狀態後重送。";
       showStatus(msg, { level: "danger", allowRetry: true });
     } finally {
       clearTimeout(timeoutId);
       isUploading = false;
       btnRecord.disabled = false;
+      btnUploadAudio.disabled = false;
       btnRetryUpload.disabled = false;
       recordStateLabel.textContent = "準備就緒，點一下開始錄音";
       btnRecordText.textContent = "點一下開始錄音";
@@ -620,6 +625,32 @@ async function bootstrap() {
     if (lastAudioPayload) {
       uploadAndTranscribe(lastAudioPayload);
     }
+  });
+
+  // 9.5 選擇既有音檔上傳辨識（免麥克風測試模式）
+  btnUploadAudio.addEventListener("click", () => {
+    if (isRecording || isUploading) return;
+    audioFileInput.click();
+  });
+
+  audioFileInput.addEventListener("change", () => {
+    const file = audioFileInput.files && audioFileInput.files[0];
+    // 清空 input 值，方便使用者修改詞庫後重新上傳同一個測試檔
+    audioFileInput.value = "";
+    if (!file || isRecording || isUploading) return;
+
+    const checked = validateUploadedAudioFile(file);
+    if (!checked.ok) {
+      showStatus(checked.message, { level: "warning" });
+      return;
+    }
+
+    lastAudioPayload = {
+      blob: file,
+      filename: checked.filename,
+      mime: checked.mime,
+    };
+    uploadAndTranscribe(lastAudioPayload);
   });
 
   // 10. 麥克風錄音（點一下開始，再點一下停止並自動送出，最長 60 秒）
@@ -721,6 +752,7 @@ async function bootstrap() {
       recordedChunks = [];
 
       if (!blob.size) {
+        btnUploadAudio.disabled = false;
         showStatus("沒有錄到音訊資料，請再試一次。", { level: "warning" });
         recordStateLabel.textContent = "準備就緒，點一下開始錄音";
         btnRecordText.textContent = "點一下開始錄音";
@@ -739,6 +771,7 @@ async function bootstrap() {
 
     mediaRecorder.start();
     isRecording = true;
+    btnUploadAudio.disabled = true;
     elapsedSeconds = 0;
     recordTimer.textContent = formatTimer(0);
     recordStateLabel.textContent = "錄音中… 講完請再點一下停止";

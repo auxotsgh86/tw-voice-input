@@ -6,13 +6,14 @@
  * 2. 絕不快取 `/api/` 與 `/health`，確保辨識、詞庫寫入與健康檢查一律直連伺服器。
  */
 
-const CACHE_NAME = "tw-voice-input-static-v1";
+const CACHE_NAME = "tw-voice-input-static-v2";
 
 const STATIC_ASSETS = [
   "/",
   "/index.html",
   "/style.css",
   "/app.js",
+  "/audio_upload.js",
   "/clipboard.js",
   "/settings.js",
   "/learn.js",
