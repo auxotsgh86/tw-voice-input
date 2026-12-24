@@ -315,6 +315,29 @@ body {
   color: var(--text-muted);
 }
 
+.upload-divider {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 16px 0 12px;
+  color: var(--text-muted);
+  font-size: 0.82rem;
+}
+
+.upload-divider::before,
+.upload-divider::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--border);
+}
+
+.upload-hint {
+  margin: 8px 0 0;
+  font-size: 0.8rem;
+  color: var(--text-muted);
+}
+
 /* --- 確認與編輯結果區 --- */
 .meta-pill {
   font-size: 0.8rem;

@@ -41,7 +41,7 @@
       <div id="status-message"></div>
       <div id="status-guide" class="status-guide hidden"></div>
       <div id="status-actions" class="status-actions hidden">
-        <button id="btn-retry-upload" class="btn btn-secondary btn-sm" type="button">重送剛才的錄音</button>
+        <button id="btn-retry-upload" class="btn btn-secondary btn-sm" type="button">重送剛才的音訊</button>
       </div>
     </section>
 
@@ -71,6 +71,21 @@
         </button>
 
         <p class="record-hint">再點一下停止並自動送出辨識（單次最長 60 秒）</p>
+
+        <div class="upload-divider" aria-hidden="true"><span>或上傳音檔測試（免麥克風）</span></div>
+
+        <input
+          id="audio-file-input"
+          class="sr-only"
+          type="file"
+          accept=".webm,.mp4,.m4a,.ogg,.wav,.aac,.mp3,.mpeg,audio/*"
+        />
+        <button id="btn-upload-audio" class="btn btn-secondary btn-lg btn-block upload-audio-btn" type="button">
+          選擇音檔上傳辨識
+        </button>
+        <p class="upload-hint">
+          支援 m4a、mp3、wav、webm、ogg、mp4、aac（上限 25 MB；建議 30 秒內短錄音效果最佳）
+        </p>
       </section>
 
       <!-- 辨識結果確認區（錄完 → 先確認 → 再送出） -->
